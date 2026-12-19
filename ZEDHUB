@@ -1,0 +1,980 @@
+--[[
+    ZedHub UI - Kick A Lucky Block
+    Theme: Purple Dahlia Transparent (Glass) + Animated Rainbow Border
+    Side Pop-up Dropdown (Click Outside to Close) + Floating Serif "Z" Minimize Button
+    Mobile Delta Ready
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local Stats = game:GetService("Stats")
+
+local LocalPlayer = Players.LocalPlayer
+local ParentGui = (gethui and gethui()) or game:GetService("CoreGui") or LocalPlayer:WaitForChild("PlayerGui")
+
+if ParentGui:FindFirstChild("ZedHubUI") then
+    ParentGui.ZedHubUI:Destroy()
+end
+
+-- Palet Purple Dahlia
+local Theme = {
+    BgMain      = Color3.fromRGB(24, 12, 34),
+    BgSidebar   = Color3.fromRGB(18, 9, 26),
+    BgCard      = Color3.fromRGB(36, 18, 52),
+    BgInput     = Color3.fromRGB(20, 10, 30),
+    Border      = Color3.fromRGB(98, 52, 138),
+    Accent      = Color3.fromRGB(168, 85, 247),
+    AccentGlow  = Color3.fromRGB(216, 180, 254),
+    BadgePurple = Color3.fromRGB(126, 34, 206),
+    TextWhite   = Color3.fromRGB(255, 255, 255),
+    TextMuted   = Color3.fromRGB(216, 196, 232),
+    ToggleOff   = Color3.fromRGB(52, 30, 70),
+    Success     = Color3.fromRGB(52, 211, 153),
+}
+
+local function Create(class, props, parent)
+    local inst = Instance.new(class)
+    for k, v in pairs(props or {}) do
+        inst[k] = v
+    end
+    if parent then inst.Parent = parent end
+    return inst
+end
+
+local function Corner(parent, radius)
+    return Create("UICorner", { CornerRadius = UDim.new(0, radius or 6) }, parent)
+end
+
+local function Stroke(parent, color, thickness, transparency)
+    return Create("UIStroke", {
+        Color = color or Theme.Border,
+        Thickness = thickness or 1,
+        Transparency = transparency or 0,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    }, parent)
+end
+
+-- Fungsi Rainbow Border Animasi
+local RainbowGradients = {}
+local function AddRainbowBorder(parent, thickness)
+    local s = Stroke(parent, Color3.new(1, 1, 1), thickness or 1.8, 0)
+    local g = Create("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 0, 128)),
+            ColorSequenceKeypoint.new(0.20, Color3.fromRGB(168, 85, 247)),
+            ColorSequenceKeypoint.new(0.40, Color3.fromRGB(56, 189, 248)),
+            ColorSequenceKeypoint.new(0.60, Color3.fromRGB(52, 211, 153)),
+            ColorSequenceKeypoint.new(0.80, Color3.fromRGB(250, 204, 21)),
+            ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 0, 128)),
+        })
+    }, s)
+    table.insert(RainbowGradients, g)
+    return s
+end
+
+-- Drag Helper (Support Touch Mobile & Mouse)
+local function MakeDraggable(handle, target)
+    local dragging, dragInput, dragStart, startPos
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = target.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    handle.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            local delta = input.Position - dragStart
+            target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+-- ============================================================
+-- KICK A LUCKY BLOCK STATES (Siap diisi logika Remote)
+-- ============================================================
+local States = {
+    AutoKick         = false,
+    KickDelay        = 0.1,
+    AutoCollectLoot  = false,
+    AutoOpenBlocks   = false,
+    SelectedBlocks   = { "All Blocks" },
+    AutoBuyUpgrade   = false,
+    SelectedUpgrades = { "Kick Power" },
+    AutoRebirth      = false,
+    AutoEquipBest    = false,
+    AntiAFK          = true,
+    NoClip           = false,
+    WalkSpeed        = 16,
+}
+
+local BlockList = {
+    "All Blocks",
+    "Basic Lucky Block",
+    "Golden Lucky Block",
+    "Diamond Lucky Block",
+    "Rainbow Lucky Block",
+    "Cosmic Lucky Block",
+    "Mythic Lucky Block",
+    "Secret Lucky Block",
+}
+
+local UpgradeList = {
+    "Kick Power",
+    "Luck Multiplier",
+    "Walk Speed",
+    "Coin Multiplier",
+    "Critical Kick",
+}
+
+-- ============================================================
+-- ROOT SCREEN GUI
+-- ============================================================
+local ScreenGui = Create("ScreenGui", {
+    Name = "ZedHubUI",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, ParentGui)
+
+-- ============================================================
+-- FLOATING MINIMIZE BUTTON
+-- ============================================================
+local MiniContainer = Create("Frame", {
+    Name = "ZedHubMini",
+    Size = UDim2.fromOffset(62, 62),
+    Position = UDim2.new(0, 20, 0.25, 0),
+    BackgroundTransparency = 1,
+    Visible = false,
+    ZIndex = 100,
+}, ScreenGui)
+
+local RainbowHalo = Create("Frame", {
+    Size = UDim2.fromScale(1, 1),
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    BackgroundColor3 = Color3.new(1, 1, 1),
+    BackgroundTransparency = 0.55,
+    ZIndex = 100,
+}, MiniContainer)
+Corner(RainbowHalo, 999)
+
+local HaloGrad = Create("UIGradient", {
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0.00, Color3.fromRGB(255, 64, 129)),
+        ColorSequenceKeypoint.new(0.25, Color3.fromRGB(168, 85, 247)),
+        ColorSequenceKeypoint.new(0.50, Color3.fromRGB(56, 189, 248)),
+        ColorSequenceKeypoint.new(0.75, Color3.fromRGB(52, 211, 153)),
+        ColorSequenceKeypoint.new(1.00, Color3.fromRGB(255, 64, 129)),
+    })
+}, RainbowHalo)
+table.insert(RainbowGradients, HaloGrad)
+
+local MiniBtn = Create("TextButton", {
+    Size = UDim2.fromOffset(50, 50),
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    BackgroundColor3 = Color3.fromRGB(26, 10, 40),
+    BackgroundTransparency = 0.08,
+    Text = "",
+    AutoButtonColor = false,
+    ZIndex = 101,
+}, MiniContainer)
+Corner(MiniBtn, 999)
+
+local OuterRing = Create("Frame", {
+    Size = UDim2.fromOffset(42, 42),
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    BackgroundTransparency = 1,
+    ZIndex = 102,
+}, MiniBtn)
+Corner(OuterRing, 999)
+Stroke(OuterRing, Color3.fromRGB(192, 132, 252), 1.4, 0.25)
+
+local InnerRing = Create("Frame", {
+    Size = UDim2.fromOffset(36, 36),
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    BackgroundTransparency = 1,
+    ZIndex = 102,
+}, MiniBtn)
+Corner(InnerRing, 999)
+Stroke(InnerRing, Color3.fromRGB(147, 51, 234), 1.0, 0.4)
+
+Create("TextLabel", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    Text = "Z",
+    TextColor3 = Color3.fromRGB(216, 140, 255),
+    TextSize = 26,
+    Font = Enum.Font.Bodoni,
+    TextStrokeColor3 = Color3.fromRGB(168, 85, 247),
+    TextStrokeTransparency = 0.6,
+    ZIndex = 103,
+}, MiniBtn)
+
+MakeDraggable(MiniBtn, MiniContainer)
+
+-- Main Window
+local MainFrame = Create("Frame", {
+    Name = "MainFrame",
+    Size = UDim2.fromOffset(600, 350),
+    Position = UDim2.fromScale(0.5, 0.5),
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    BackgroundColor3 = Theme.BgMain,
+    BackgroundTransparency = 0.18,
+    ClipsDescendants = true,
+}, ScreenGui)
+Corner(MainFrame, 12)
+AddRainbowBorder(MainFrame, 2)
+
+-- Topbar
+local Topbar = Create("Frame", {
+    Size = UDim2.new(1, 0, 0, 42),
+    BackgroundColor3 = Theme.BgSidebar,
+    BackgroundTransparency = 0.2,
+    BorderSizePixel = 0,
+}, MainFrame)
+MakeDraggable(Topbar, MainFrame)
+
+Create("Frame", {
+    Size = UDim2.new(1, 0, 0, 1),
+    Position = UDim2.new(0, 0, 1, -1),
+    BackgroundColor3 = Theme.Border,
+    BackgroundTransparency = 0.4,
+    BorderSizePixel = 0,
+}, Topbar)
+
+Create("TextLabel", {
+    Size = UDim2.fromOffset(88, 42),
+    Position = UDim2.fromOffset(16, 0),
+    BackgroundTransparency = 1,
+    Text = "ZedHub",
+    TextColor3 = Theme.TextWhite,
+    TextSize = 18,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, Topbar)
+
+local Badge = Create("Frame", {
+    Size = UDim2.fromOffset(118, 22),
+    Position = UDim2.fromOffset(96, 10),
+    BackgroundColor3 = Theme.BadgePurple,
+    BackgroundTransparency = 0.15,
+}, Topbar)
+Corner(Badge, 11)
+Create("TextLabel", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    Text = "Kick A Lucky Block",
+    TextColor3 = Theme.TextWhite,
+    TextSize = 10,
+    Font = Enum.Font.GothamSemibold,
+}, Badge)
+
+local FpsPill = Create("Frame", {
+    Size = UDim2.fromOffset(64, 22),
+    Position = UDim2.new(1, -136, 0, 10),
+    BackgroundColor3 = Theme.BgCard,
+    BackgroundTransparency = 0.25,
+}, Topbar)
+Corner(FpsPill, 11)
+Stroke(FpsPill, Theme.Border, 1, 0.3)
+local FpsLabel = Create("TextLabel", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    Text = "60 FPS",
+    TextColor3 = Color3.fromRGB(250, 204, 21),
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+}, FpsPill)
+
+local MinBtn = Create("TextButton", {
+    Size = UDim2.fromOffset(26, 26),
+    Position = UDim2.new(1, -64, 0, 8),
+    BackgroundTransparency = 1,
+    Text = "–",
+    TextColor3 = Theme.TextWhite,
+    TextSize = 18,
+    Font = Enum.Font.GothamBold,
+}, Topbar)
+
+local CloseBtn = Create("TextButton", {
+    Size = UDim2.fromOffset(26, 26),
+    Position = UDim2.new(1, -34, 0, 8),
+    BackgroundTransparency = 1,
+    Text = "×",
+    TextColor3 = Theme.TextWhite,
+    TextSize = 20,
+    Font = Enum.Font.GothamBold,
+}, Topbar)
+
+-- Sidebar
+local Sidebar = Create("Frame", {
+    Size = UDim2.new(0, 122, 1, -42),
+    Position = UDim2.fromOffset(0, 42),
+    BackgroundColor3 = Theme.BgSidebar,
+    BackgroundTransparency = 0.25,
+    BorderSizePixel = 0,
+}, MainFrame)
+
+Create("Frame", {
+    Size = UDim2.new(0, 1, 1, 0),
+    Position = UDim2.new(1, -1, 0, 0),
+    BackgroundColor3 = Theme.Border,
+    BackgroundTransparency = 0.4,
+    BorderSizePixel = 0,
+}, Sidebar)
+
+local TabList = Create("Frame", {
+    Size = UDim2.new(1, 0, 1, -46),
+    Position = UDim2.fromOffset(0, 8),
+    BackgroundTransparency = 1,
+}, Sidebar)
+Create("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, TabList)
+
+local UserFooter = Create("Frame", {
+    Size = UDim2.new(1, 0, 0, 40),
+    Position = UDim2.new(0, 0, 1, -40),
+    BackgroundTransparency = 1,
+}, Sidebar)
+Create("Frame", {
+    Size = UDim2.new(1, 0, 0, 1),
+    BackgroundColor3 = Theme.Border,
+    BackgroundTransparency = 0.4,
+    BorderSizePixel = 0,
+}, UserFooter)
+local StatusDot = Create("Frame", {
+    Size = UDim2.fromOffset(8, 8),
+    Position = UDim2.fromOffset(12, 16),
+    BackgroundColor3 = Theme.Success,
+}, UserFooter)
+Corner(StatusDot, 4)
+Create("TextLabel", {
+    Size = UDim2.new(1, -30, 1, 0),
+    Position = UDim2.fromOffset(26, 0),
+    BackgroundTransparency = 1,
+    Text = LocalPlayer.Name,
+    TextColor3 = Theme.TextWhite,
+    TextSize = 11,
+    Font = Enum.Font.GothamSemibold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+}, UserFooter)
+
+-- Content Area
+local ContentArea = Create("Frame", {
+    Size = UDim2.new(1, -122, 1, -42),
+    Position = UDim2.fromOffset(122, 42),
+    BackgroundTransparency = 1,
+}, MainFrame)
+
+-- Backdrop & Side Pop-up
+local PopupBackdrop = Create("TextButton", {
+    Name = "DropdownBackdrop",
+    Size = UDim2.new(1, 0, 1, -42),
+    Position = UDim2.fromOffset(0, 42),
+    BackgroundTransparency = 1,
+    Text = "",
+    Visible = false,
+    ZIndex = 49,
+}, MainFrame)
+
+local PopupOverlay = Create("Frame", {
+    Name = "DropdownPopupOverlay",
+    Size = UDim2.new(0, 210, 1, -56),
+    Position = UDim2.new(1, -218, 0, 48),
+    BackgroundColor3 = Color3.fromRGB(28, 12, 42),
+    BackgroundTransparency = 0.22,
+    Visible = false,
+    ZIndex = 50,
+}, MainFrame)
+Corner(PopupOverlay, 10)
+AddRainbowBorder(PopupOverlay, 1.8)
+
+local PopupSearch = Create("TextBox", {
+    Size = UDim2.new(1, -16, 0, 30),
+    Position = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = Color3.fromRGB(45, 20, 66),
+    BackgroundTransparency = 0.35,
+    PlaceholderText = "Search...",
+    PlaceholderColor3 = Color3.fromRGB(216, 196, 232),
+    Text = "",
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 12,
+    Font = Enum.Font.Gotham,
+    ClearTextOnFocus = false,
+    ZIndex = 51,
+}, PopupOverlay)
+Corner(PopupSearch, 6)
+Stroke(PopupSearch, Color3.fromRGB(168, 85, 247), 1, 0.5)
+
+local PopupScroll = Create("ScrollingFrame", {
+    Size = UDim2.new(1, -14, 1, -52),
+    Position = UDim2.fromOffset(7, 44),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = Theme.Accent,
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    ZIndex = 51,
+}, PopupOverlay)
+Create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, PopupScroll)
+
+local ActivePopupBtn = nil
+local PopupSearchConn = nil
+
+local function ClosePopup()
+    PopupOverlay.Visible = false
+    PopupBackdrop.Visible = false
+    ActivePopupBtn = nil
+end
+
+PopupBackdrop.MouseButton1Click:Connect(ClosePopup)
+
+MinBtn.MouseButton1Click:Connect(function()
+    ClosePopup()
+    MainFrame.Visible = false
+    MiniContainer.Visible = true
+end)
+
+MiniBtn.MouseButton1Click:Connect(function()
+    MiniContainer.Visible = false
+    MainFrame.Visible = true
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    ScreenGui:Destroy()
+end)
+
+-- Sistem Tab
+local Tabs = {}
+local function CreateTab(name, order)
+    local Btn = Create("TextButton", {
+        Size = UDim2.new(1, 0, 0, 32),
+        BackgroundColor3 = Theme.BgCard,
+        BackgroundTransparency = 1,
+        Text = "",
+        LayoutOrder = order,
+    }, TabList)
+
+    local Indicator = Create("Frame", {
+        Size = UDim2.new(0, 3, 0, 18),
+        Position = UDim2.fromOffset(0, 7),
+        BackgroundColor3 = Theme.Accent,
+        Visible = false,
+    }, Btn)
+    Corner(Indicator, 2)
+
+    local Label = Create("TextLabel", {
+        Size = UDim2.new(1, -18, 1, 0),
+        Position = UDim2.fromOffset(14, 0),
+        BackgroundTransparency = 1,
+        Text = name,
+        TextColor3 = Theme.TextMuted,
+        TextSize = 12,
+        Font = Enum.Font.GothamMedium,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, Btn)
+
+    local Page = Create("ScrollingFrame", {
+        Size = UDim2.new(1, -16, 1, -14),
+        Position = UDim2.fromOffset(8, 7),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 3,
+        ScrollBarImageColor3 = Theme.Accent,
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        Visible = false,
+    }, ContentArea)
+
+    Create("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, Page)
+    Create("UIPadding", { PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 8) }, Page)
+
+    Tabs[name] = { Btn = Btn, Label = Label, Indicator = Indicator, Page = Page }
+
+    local function Select()
+        ClosePopup()
+        for _, t in pairs(Tabs) do
+            t.Page.Visible = false
+            t.Indicator.Visible = false
+            t.Label.TextColor3 = Theme.TextMuted
+            t.Btn.BackgroundTransparency = 1
+        end
+        Page.Visible = true
+        Indicator.Visible = true
+        Label.TextColor3 = Theme.TextWhite
+        Btn.BackgroundTransparency = 0.45
+    end
+
+    Btn.MouseButton1Click:Connect(Select)
+    return Page, Select
+end
+
+-- Komponen UI
+local function CreateAccordion(parent, title, defaultOpen)
+    local Wrapper = Create("Frame", {
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundColor3 = Theme.BgCard,
+        BackgroundTransparency = 0.35,
+    }, parent)
+    Corner(Wrapper, 8)
+    Stroke(Wrapper, Theme.Border, 1, 0.35)
+    Create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, Wrapper)
+
+    local Header = Create("TextButton", {
+        Size = UDim2.new(1, 0, 0, 34),
+        BackgroundTransparency = 1,
+        Text = "",
+        LayoutOrder = 1,
+    }, Wrapper)
+
+    Create("TextLabel", {
+        Size = UDim2.new(1, -36, 1, 0),
+        Position = UDim2.fromOffset(12, 0),
+        BackgroundTransparency = 1,
+        Text = title,
+        TextColor3 = Theme.TextWhite,
+        TextSize = 13,
+        Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, Header)
+
+    local Arrow = Create("TextLabel", {
+        Size = UDim2.fromOffset(24, 34),
+        Position = UDim2.new(1, -28, 0, 0),
+        BackgroundTransparency = 1,
+        Text = defaultOpen and "v" or ">",
+        TextColor3 = Theme.AccentGlow,
+        TextSize = 12,
+        Font = Enum.Font.GothamBold,
+    }, Header)
+
+    local Body = Create("Frame", {
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
+        Visible = defaultOpen or false,
+        LayoutOrder = 2,
+    }, Wrapper)
+
+    Create("UIListLayout", { Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder }, Body)
+    Create("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12), PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 10) }, Body)
+
+    Header.MouseButton1Click:Connect(function()
+        Body.Visible = not Body.Visible
+        Arrow.Text = Body.Visible and "v" or ">"
+    end)
+
+    return Body
+end
+
+local function AddToggle(parent, text, default, callback)
+    local Row = Create("Frame", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1 }, parent)
+    Create("TextLabel", {
+        Size = UDim2.new(1, -50, 1, 0),
+        BackgroundTransparency = 1,
+        Text = text,
+        TextColor3 = Theme.TextWhite,
+        TextSize = 12,
+        Font = Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, Row)
+
+    local state = default or false
+    local Switch = Create("TextButton", {
+        Size = UDim2.fromOffset(40, 20),
+        Position = UDim2.new(1, -40, 0.5, -10),
+        BackgroundColor3 = state and Theme.Accent or Theme.ToggleOff,
+        Text = "",
+    }, Row)
+    Corner(Switch, 10)
+
+    local Knob = Create("Frame", {
+        Size = UDim2.fromOffset(14, 14),
+        Position = state and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3),
+        BackgroundColor3 = Theme.TextWhite,
+    }, Switch)
+    Corner(Knob, 7)
+
+    Switch.MouseButton1Click:Connect(function()
+        state = not state
+        TweenService:Create(Switch, TweenInfo.new(0.15), { BackgroundColor3 = state and Theme.Accent or Theme.ToggleOff }):Play()
+        TweenService:Create(Knob, TweenInfo.new(0.15), { Position = state and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3) }):Play()
+        if callback then callback(state) end
+    end)
+end
+
+local function AddButton(parent, labelText, btnText, isPrimary, callback)
+    local Row = Create("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1 }, parent)
+    Create("TextLabel", {
+        Size = UDim2.new(0.55, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = labelText,
+        TextColor3 = Theme.TextWhite,
+        TextSize = 12,
+        Font = Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, Row)
+
+    local Btn = Create("TextButton", {
+        Size = UDim2.new(0.42, 0, 0, 26),
+        Position = UDim2.new(0.58, 0, 0.5, -13),
+        BackgroundColor3 = isPrimary and Theme.Accent or Theme.BgInput,
+        BackgroundTransparency = isPrimary and 0.1 or 0.3,
+        Text = btnText,
+        TextColor3 = Theme.TextWhite,
+        TextSize = 12,
+        Font = Enum.Font.GothamBold,
+    }, Row)
+    Corner(Btn, 6)
+    if not isPrimary then Stroke(Btn, Theme.Border, 1, 0.3) end
+
+    Btn.MouseButton1Click:Connect(function()
+        if callback then callback() end
+    end)
+end
+
+local function AddInput(parent, labelText, placeholder, defaultVal, callback)
+    local Row = Create("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 }, parent)
+    Create("TextLabel", {
+        Size = UDim2.new(0.55, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = labelText,
+        TextColor3 = Theme.TextWhite,
+        TextSize = 12,
+        Font = Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, Row)
+
+    local Box = Create("TextBox", {
+        Size = UDim2.new(0.42, 0, 0, 24),
+        Position = UDim2.new(0.58, 0, 0.5, -12),
+        BackgroundColor3 = Theme.BgInput,
+        BackgroundTransparency = 0.25,
+        PlaceholderText = placeholder or "",
+        PlaceholderColor3 = Theme.TextMuted,
+        Text = defaultVal or "",
+        TextColor3 = Theme.TextWhite,
+        TextSize = 12,
+        Font = Enum.Font.GothamMedium,
+        ClearTextOnFocus = false,
+    }, Row)
+    Corner(Box, 6)
+    Stroke(Box, Theme.Border, 1, 0.35)
+
+    Box.FocusLost:Connect(function()
+        if callback then callback(Box.Text) end
+    end)
+end
+
+local function AddDropdown(parent, labelText, options, defaultText, callback, multiSelect)
+    local Row = Create("Frame", {
+        Size = UDim2.new(1, 0, 0, 28),
+        BackgroundTransparency = 1,
+    }, parent)
+
+    Create("TextLabel", {
+        Size = UDim2.new(0.55, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = labelText,
+        TextColor3 = Theme.TextWhite,
+        TextSize = 12,
+        Font = Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, Row)
+
+    local DropBtn = Create("TextButton", {
+        Size = UDim2.new(0.42, 0, 0, 24),
+        Position = UDim2.new(0.58, 0, 0.5, -12),
+        BackgroundColor3 = Theme.BgInput,
+        BackgroundTransparency = 0.25,
+        Text = (defaultText or "Select") .. "  >",
+        TextColor3 = Theme.TextWhite,
+        TextSize = 11,
+        Font = Enum.Font.GothamMedium,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, Row)
+    Corner(DropBtn, 6)
+    Stroke(DropBtn, Theme.Border, 1, 0.35)
+
+    local selectedMap = {}
+
+    local function OpenPopup()
+        if PopupOverlay.Visible and ActivePopupBtn == DropBtn then
+            ClosePopup()
+            return
+        end
+
+        ActivePopupBtn = DropBtn
+        PopupBackdrop.Visible = true
+        PopupOverlay.Visible = true
+        PopupSearch.Text = ""
+
+        for _, child in ipairs(PopupScroll:GetChildren()) do
+            if child:IsA("TextButton") then
+                child:Destroy()
+            end
+        end
+
+        local itemButtons = {}
+        for _, opt in ipairs(options) do
+            local isSel = selectedMap[opt] == true
+            local ItemBtn = Create("TextButton", {
+                Size = UDim2.new(1, -4, 0, 28),
+                BackgroundColor3 = Color3.fromRGB(126, 34, 206),
+                BackgroundTransparency = isSel and 0.45 or 0.85,
+                Text = (isSel and "  [x] " or "  [ ] ") .. opt,
+                TextColor3 = Color3.fromRGB(255, 255, 255),
+                TextSize = 12,
+                Font = Enum.Font.Gotham,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                ZIndex = 52,
+            }, PopupScroll)
+            Corner(ItemBtn, 6)
+
+            ItemBtn.MouseButton1Click:Connect(function()
+                if multiSelect then
+                    selectedMap[opt] = not selectedMap[opt]
+                    local nowSel = selectedMap[opt]
+                    ItemBtn.Text = (nowSel and "  [x] " or "  [ ] ") .. opt
+                    ItemBtn.BackgroundTransparency = nowSel and 0.45 or 0.85
+
+                    local chosen = {}
+                    for k, v in pairs(selectedMap) do
+                        if v then table.insert(chosen, k) end
+                    end
+                    DropBtn.Text = (#chosen > 0 and table.concat(chosen, ", ") or (defaultText or "Select")) .. "  >"
+                    if callback then callback(chosen) end
+                else
+                    selectedMap = { [opt] = true }
+                    DropBtn.Text = opt .. "  >"
+                    ClosePopup()
+                    if callback then callback(opt) end
+                end
+            end)
+
+            table.insert(itemButtons, { btn = ItemBtn, lower = opt:lower() })
+        end
+
+        if PopupSearchConn then PopupSearchConn:Disconnect() end
+        PopupSearchConn = PopupSearch:GetPropertyChangedSignal("Text"):Connect(function()
+            local q = PopupSearch.Text:lower()
+            for _, item in ipairs(itemButtons) do
+                item.btn.Visible = (q == "" or item.lower:find(q, 1, true) ~= nil)
+            end
+        end)
+    end
+
+    DropBtn.MouseButton1Click:Connect(OpenPopup)
+end
+
+-- ============================================================
+-- TABS: KICK A LUCKY BLOCK
+-- ============================================================
+local InfoPage, SelectInfo = CreateTab("Info", 1)
+local FarmPage = CreateTab("Auto Farm", 2)
+local ShopPage = CreateTab("Upgrades", 3)
+local TeleportPage = CreateTab("Teleport", 4)
+local SettingsPage = CreateTab("Settings", 5)
+local ConfigPage = CreateTab("Config", 6)
+
+-- 1. INFO
+local WelcomeCard = Create("Frame", {
+    Size = UDim2.new(1, 0, 0, 68),
+    BackgroundColor3 = Theme.BgCard,
+    BackgroundTransparency = 0.35,
+}, InfoPage)
+Corner(WelcomeCard, 8)
+Stroke(WelcomeCard, Theme.Border, 1, 0.35)
+
+Create("TextLabel", {
+    Size = UDim2.new(1, -24, 0, 24),
+    Position = UDim2.fromOffset(14, 12),
+    BackgroundTransparency = 1,
+    Text = "Welcome to ZedHub, " .. LocalPlayer.Name .. "!",
+    TextColor3 = Theme.TextWhite,
+    TextSize = 16,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, WelcomeCard)
+
+Create("TextLabel", {
+    Size = UDim2.new(1, -24, 0, 18),
+    Position = UDim2.fromOffset(14, 38),
+    BackgroundTransparency = 1,
+    Text = "Kick A Lucky Block UI ready — connect remotes in Farm & Shop.",
+    TextColor3 = Theme.TextMuted,
+    TextSize = 11,
+    Font = Enum.Font.Gotham,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, WelcomeCard)
+
+Create("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 20),
+    BackgroundTransparency = 1,
+    Text = "  SYSTEM STATUS",
+    TextColor3 = Theme.AccentGlow,
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, InfoPage)
+
+local StatusGrid = Create("Frame", { Size = UDim2.new(1, 0, 0, 120), BackgroundTransparency = 1 }, InfoPage)
+Create("UIGridLayout", { CellSize = UDim2.new(0.49, 0, 0, 54), CellPadding = UDim2.new(0.02, 0, 0, 8) }, StatusGrid)
+
+local function AddStatusCard(title, val)
+    local Card = Create("Frame", { BackgroundColor3 = Theme.BgCard, BackgroundTransparency = 0.35 }, StatusGrid)
+    Corner(Card, 8)
+    Stroke(Card, Theme.Border, 1, 0.35)
+    Create("TextLabel", {
+        Size = UDim2.new(1, -16, 0, 16),
+        Position = UDim2.fromOffset(12, 9),
+        BackgroundTransparency = 1,
+        Text = title,
+        TextColor3 = Theme.TextMuted,
+        TextSize = 10,
+        Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, Card)
+    local ValLabel = Create("TextLabel", {
+        Size = UDim2.new(1, -16, 0, 20),
+        Position = UDim2.fromOffset(12, 26),
+        BackgroundTransparency = 1,
+        Text = val,
+        TextColor3 = Theme.TextWhite,
+        TextSize = 13,
+        Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, Card)
+    return ValLabel
+end
+
+local execName = (identifyexecutor and identifyexecutor()) or "Delta"
+AddStatusCard("EXECUTOR DETECTED", execName)
+AddStatusCard("GAME TARGET", "Kick A Lucky Block")
+local UptimeLabel = AddStatusCard("SESSION UPTIME", "00:00:00")
+local PingLabel = AddStatusCard("PING TIME", "0 ms")
+
+-- 2. AUTO FARM
+local KickSec = CreateAccordion(FarmPage, "Lucky Block Kicker", true)
+AddToggle(KickSec, "Auto Kick Lucky Block", false, function(state)
+    States.AutoKick = state
+end)
+AddInput(KickSec, "Kick Delay (Seconds)", "0.1", "0.1", function(val)
+    States.KickDelay = tonumber(val) or 0.1
+end)
+AddDropdown(KickSec, "Target Block Filter", BlockList, "All Blocks", function(list)
+    States.SelectedBlocks = list
+end, true)
+
+local LootSec = CreateAccordion(FarmPage, "Auto Loot & Open", true)
+AddToggle(LootSec, "Auto Collect Dropped Loot", false, function(state)
+    States.AutoCollectLoot = state
+end)
+AddToggle(LootSec, "Auto Open Lucky Blocks", false, function(state)
+    States.AutoOpenBlocks = state
+end)
+AddToggle(LootSec, "Auto Equip Best Gear / Pet", false, function(state)
+    States.AutoEquipBest = state
+end)
+
+-- 3. UPGRADES & REBIRTH
+local UpgSec = CreateAccordion(ShopPage, "Auto Upgrades", true)
+AddDropdown(UpgSec, "Select Upgrades", UpgradeList, "Kick Power", function(list)
+    States.SelectedUpgrades = list
+end, true)
+AddToggle(UpgSec, "Auto Buy Selected Upgrades", false, function(state)
+    States.AutoBuyUpgrade = state
+end)
+AddButton(UpgSec, "Claim Free / Group Rewards", "Claim All", true, function()
+    -- Hubungkan remote claim reward di sini
+end)
+
+local RebirthSec = CreateAccordion(ShopPage, "Rebirth", false)
+AddToggle(RebirthSec, "Auto Rebirth", false, function(state)
+    States.AutoRebirth = state
+end)
+AddButton(RebirthSec, "Rebirth Now", "Rebirth", false, function()
+    -- Hubungkan remote rebirth di sini
+end)
+
+-- 4. TELEPORT
+local TpSec = CreateAccordion(TeleportPage, "Zone Teleports", true)
+AddButton(TpSec, "Spawn / Lobby Area", "Teleport", true, function()
+    -- Isi CFrame area Spawn
+end)
+AddButton(TpSec, "Shop & Upgrade Zone", "Teleport", false, function()
+    -- Isi CFrame area Shop
+end)
+AddButton(TpSec, "VIP / High Tier Block Zone", "Teleport", false, function()
+    -- Isi CFrame area VIP
+end)
+
+-- 5. SETTINGS
+local CharSec = CreateAccordion(SettingsPage, "Character & Utilities", true)
+AddInput(CharSec, "Walk Speed", "16", "16", function(val)
+    States.WalkSpeed = tonumber(val) or 16
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.WalkSpeed = States.WalkSpeed end
+end)
+AddToggle(CharSec, "No Clip Through Walls", false, function(state)
+    States.NoClip = state
+end)
+AddToggle(CharSec, "Anti-AFK Idle Protection", true, function(state)
+    States.AntiAFK = state
+end)
+
+local PerfSec = CreateAccordion(SettingsPage, "Performance & Display", false)
+AddToggle(PerfSec, "FPS Optimization Booster", false)
+AddToggle(PerfSec, "Black Screen (CPU Saver)", false)
+
+-- 6. CONFIG
+local CfgSec = CreateAccordion(ConfigPage, "Configuration Profiles", true)
+AddButton(CfgSec, "Save Active Configuration", "Save", true)
+AddButton(CfgSec, "Reload Saved Configuration", "Reload", false)
+
+SelectInfo()
+
+-- Animasi Rainbow Border + Live Stats (FPS, Uptime, Ping)
+local startTime = os.clock()
+local frameCount, lastTick, rot = 0, os.clock(), 0
+
+RunService.RenderStepped:Connect(function(dt)
+    rot = (rot + dt * 75) % 360
+    for _, grad in ipairs(RainbowGradients) do
+        grad.Rotation = rot
+    end
+
+    frameCount += 1
+    local now = os.clock()
+    if now - lastTick >= 0.5 then
+        FpsLabel.Text = tostring(math.floor(frameCount / (now - lastTick))) .. " FPS"
+        frameCount = 0
+        lastTick = now
+
+        local elapsed = math.floor(now - startTime)
+        UptimeLabel.Text = string.format("%02d:%02d:%02d", math.floor(elapsed / 3600), math.floor((elapsed % 3600) / 60), elapsed % 60)
+
+        local ping = 0
+        pcall(function()
+            ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue())
+        end)
+        PingLabel.Text = tostring(ping) .. " ms"
+    end
+end)
