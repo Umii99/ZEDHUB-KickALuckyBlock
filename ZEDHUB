@@ -2,21 +2,27 @@
     ZedHub UI - Kick A Lucky Block
     Theme: Purple Dahlia Transparent (Glass) + Animated Rainbow Border
     Side Pop-up Dropdown (Click Outside to Close) + Floating Serif "Z" Minimize Button
-    Mobile Delta Ready
+    Mobile Delta Ready + Integrated Auto Kick & Auto Perfect (Goal 0.45 Locked) + Event Tab
 ]]
 
 local Players = game:GetService("Players")
+local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 local Stats = game:GetService("Stats")
 
 local LocalPlayer = Players.LocalPlayer
-local ParentGui = (gethui and gethui()) or game:GetService("CoreGui") or LocalPlayer:WaitForChild("PlayerGui")
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local ParentGui = (gethui and gethui()) or game:GetService("CoreGui") or PlayerGui
 
-if ParentGui:FindFirstChild("ZedHubUI") then
-    ParentGui.ZedHubUI:Destroy()
+for _, name in ipairs({ "ZedHubUI", "ZedCycleKickUI", "ZedProbeKickUI", "ZedMeterKickUI", "ZedKickScanUI", "ZedHudKickUI", "ZedProbeOut", "ZedMeterScan" }) do
+    local oldParent = ParentGui:FindFirstChild(name)
+    if oldParent then pcall(function() oldParent:Destroy() end) end
+    local oldPg = PlayerGui:FindFirstChild(name)
+    if oldPg then pcall(function() oldPg:Destroy() end) end
 end
 
 -- Palet Purple Dahlia
@@ -75,10 +81,17 @@ local function AddRainbowBorder(parent, thickness)
     return s
 end
 
+local Connections = {}
+local function BindConn(key, conn)
+    if Connections[key] then pcall(function() Connections[key]:Disconnect() end) end
+    Connections[key] = conn
+    return conn
+end
+
 -- Drag Helper (Support Touch Mobile & Mouse)
 local function MakeDraggable(handle, target)
     local dragging, dragInput, dragStart, startPos
-    handle.InputBegan:Connect(function(input)
+    BindConn("DRAG_B_" .. handle.Name, handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
             dragStart = input.Position
@@ -87,29 +100,51 @@ local function MakeDraggable(handle, target)
                 if input.UserInputState == Enum.UserInputState.End then dragging = false end
             end)
         end
-    end)
-    handle.InputChanged:Connect(function(input)
+    end))
+    BindConn("DRAG_C_" .. handle.Name, handle.InputChanged:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
             dragInput = input
         end
-    end)
-    UserInputService.InputChanged:Connect(function(input)
+    end))
+    BindConn("DRAG_U_" .. handle.Name, UserInputService.InputChanged:Connect(function(input)
         if input == dragInput and dragging then
             local delta = input.Position - dragStart
             target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
         end
-    end)
+    end))
 end
 
 -- ============================================================
--- KICK A LUCKY BLOCK STATES (Siap diisi logika Remote)
+-- KICK A LUCKY BLOCK STATES & CONFIG (Locked Goal 0.45)
 -- ============================================================
+local Config = {
+    TapHold = 0.04,
+    CancelPad = 14,
+    DebAgeWarnSec = 12.0,
+    TpCooldown = 2.0,
+    DefaultSafeCF = CFrame.new(708.3, 3.0, 238.2) * CFrame.Angles(0, 1.54, 0),
+    RandomMinWait = 0.11,
+    RandomMaxWait = 0.24,
+    MovingGoalRatio = 0.45,
+    MovingTolerance = 0.03,
+    MovingLeadSec = 0.025,
+    MovingTapCooldown = 0.12,
+    StrictPerfect = true,
+    StrictFallbackSec = 1.60,
+    SmartPoll = 0.015,
+}
+
 local States = {
     AutoKick         = false,
+    AutoPerfect      = false,
+    SkipAnimation    = false,
+    HudMode          = "KICK", -- "KICK" | "SLEIGH"
     KickDelay        = 0.1,
     AutoCollectLoot  = false,
     AutoOpenBlocks   = false,
     SelectedBlocks   = { "All Blocks" },
+    FuseBrainrot     = false,
+    SellBrainrot     = false,
     AutoBuyUpgrade   = false,
     SelectedUpgrades = { "Kick Power" },
     AutoRebirth      = false,
@@ -117,7 +152,51 @@ local States = {
     AntiAFK          = true,
     NoClip           = false,
     WalkSpeed        = 16,
+    AutoEventJoin    = false,
+    AutoEventKick    = false,
+    AutoEventClaim   = false,
 }
+
+local Runtime = {
+    Cleaned = false,
+    LoopId = 0,
+    HudTaps = 0,
+    MeterTaps = 0,
+    Tps = 0,
+    Deaths = 0,
+    DebSince = 0,
+    LastTp = 0,
+    LastMeterTap = 0,
+    SafeCFrame = Config.DefaultSafeCF,
+    SafeSource = "LockedCF",
+    LastBtn = "none",
+    LastTag = "STANDBY",
+    PerfTrue = 0,
+    PerfFalse = 0,
+    LastAcc = -1,
+    HookStatus = "off",
+    SavedAnimSpeeds = {},
+}
+
+local MovingTrack = {
+    lastRelY = nil,
+    lastT = nil,
+    vel = 0,
+    prevVel = 0,
+    curRelY = -1,
+    waitSince = 0,
+    firedThisRound = false,
+}
+
+local function resetMovingTrack()
+    MovingTrack.lastRelY = nil
+    MovingTrack.lastT = nil
+    MovingTrack.vel = 0
+    MovingTrack.prevVel = 0
+    MovingTrack.curRelY = -1
+    MovingTrack.waitSince = 0
+    MovingTrack.firedThisRound = false
+end
 
 local BlockList = {
     "All Blocks",
@@ -137,6 +216,447 @@ local UpgradeList = {
     "Coin Multiplier",
     "Critical Kick",
 }
+
+-- ============================================================
+-- LOGIKA AUTO KICK, AUTO PERFECT (0.45), SKIP ANIM & BRAINROT
+-- ============================================================
+local function getRoot()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function captureCurrentAsSafe()
+    local hrp = getRoot()
+    if hrp then
+        Runtime.SafeCFrame = hrp.CFrame
+        Runtime.SafeSource = "ManualPos"
+        return true
+    end
+    return false
+end
+
+local function teleportToSafe(force)
+    if not Runtime.SafeCFrame then return false end
+    local now = os.clock()
+    if not force and (now - Runtime.LastTp) < Config.TpCooldown then
+        return false
+    end
+    local hrp = getRoot()
+    if not hrp then return false end
+    local ok = pcall(function()
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        hrp.CFrame = Runtime.SafeCFrame
+    end)
+    if ok then
+        Runtime.LastTp = now
+        Runtime.Tps += 1
+        return true
+    end
+    return false
+end
+
+local function isGuiVisible(obj)
+    local cur = obj
+    while cur and cur ~= PlayerGui do
+        if cur:IsA("ScreenGui") then
+            if not cur.Enabled then return false end
+        elseif cur:IsA("GuiObject") then
+            if not cur.Visible then return false end
+        end
+        cur = cur.Parent
+    end
+    return true
+end
+
+local function sendTap(x, y)
+    pcall(function()
+        if typeof(VirtualInputManager.SendTouchEvent) == "function" then
+            VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.Begin.Value, x, y)
+            task.delay(Config.TapHold, function()
+                pcall(function() VirtualInputManager:SendTouchEvent(1, Enum.UserInputState.End.Value, x, y) end)
+            end)
+            return
+        end
+        VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+        task.delay(Config.TapHold, function()
+            pcall(function() VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1) end)
+        end)
+    end)
+end
+
+local function triggerHudButton(btn)
+    if not btn or not btn:IsA("GuiButton") or not isGuiVisible(btn) then return false end
+    local fired = false
+    if typeof(firesignal) == "function" then
+        fired = pcall(function() firesignal(btn.Activated) end) or fired
+        fired = pcall(function() firesignal(btn.MouseButton1Click) end) or fired
+    end
+    local pos = btn.AbsolutePosition
+    local sz = btn.AbsoluteSize
+    if sz.X > 4 and sz.Y > 4 then
+        sendTap(pos.X + sz.X * 0.5, pos.Y + sz.Y * 0.5)
+        fired = true
+    end
+    return fired
+end
+
+local function findHudButton()
+    local hud = PlayerGui:FindFirstChild("HUD")
+    if not hud then return nil end
+    local primary = (States.HudMode == "SLEIGH") and "SleighButton" or "KickButton"
+    local secondary = (States.HudMode == "SLEIGH") and "KickButton" or "SleighButton"
+    local btn = hud:FindFirstChild(primary, true)
+    if btn and btn:IsA("GuiButton") and isGuiVisible(btn) then return btn end
+    local alt = hud:FindFirstChild(secondary, true)
+    if alt and alt:IsA("GuiButton") and isGuiVisible(alt) then return alt end
+    return nil
+end
+
+local function findActiveKickMinigame()
+    local mini = PlayerGui:FindFirstChild("KickMinigame")
+    if mini and mini:IsA("ScreenGui") and mini.Enabled then
+        return mini
+    end
+    return nil
+end
+
+local function getMeterTarget(mini, jitter)
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    local x, y = vp.X * 0.5, vp.Y * 0.52
+
+    if mini then
+        for _, d in ipairs(mini:GetDescendants()) do
+            if d:IsA("GuiButton") and d.Name ~= "Cancel" and isGuiVisible(d) and d.AbsoluteSize.Magnitude > 16 then
+                local n = string.lower(d.Name .. " " .. (d:IsA("TextButton") and d.Text or ""))
+                if string.find(n, "tap", 1, true) or string.find(n, "kick", 1, true) or string.find(n, "hit", 1, true) then
+                    x = d.AbsolutePosition.X + d.AbsoluteSize.X * 0.5
+                    y = d.AbsolutePosition.Y + d.AbsoluteSize.Y * 0.5
+                    break
+                end
+            end
+        end
+    end
+
+    if jitter then
+        x += math.random(-14, 14)
+        y += math.random(-10, 10)
+    end
+
+    local cancel = mini and mini:FindFirstChild("Cancel", true)
+    if cancel and cancel:IsA("GuiObject") then
+        local inset = mini:IsA("ScreenGui") and mini.IgnoreGuiInset and Vector2.zero or GuiService:GetGuiInset()
+        local cPos = Vector2.new(cancel.AbsolutePosition.X + inset.X, cancel.AbsolutePosition.Y + inset.Y)
+        local cSize = cancel.AbsoluteSize
+        y = math.clamp(cPos.Y - math.max(58, cSize.Y * 1.8), vp.Y * 0.25, cPos.Y - Config.CancelPad - 12)
+        if x >= (cPos.X - Config.CancelPad) and x <= (cPos.X + cSize.X + Config.CancelPad)
+            and y >= (cPos.Y - Config.CancelPad) and y <= (cPos.Y + cSize.Y + Config.CancelPad) then
+            x = math.clamp(cPos.X - 48, 8, vp.X - 8)
+        end
+    end
+    return x, y
+end
+
+local function findMovingBar(mini)
+    if not mini then return nil, nil end
+    local bar = mini:FindFirstChild("Bar", true)
+    if not bar or not bar:IsA("GuiObject") then return nil, nil end
+    local moving = bar:FindFirstChild("MovingBar", true)
+    if moving and moving:IsA("GuiObject") and isGuiVisible(moving) then
+        return bar, moving
+    end
+    for _, d in ipairs(bar:GetDescendants()) do
+        if d:IsA("GuiObject") and isGuiVisible(d) and d.Name ~= "ImageLabel" and d.AbsoluteSize.Y >= 40 then
+            return bar, d
+        end
+    end
+    return bar, nil
+end
+
+local function shouldTapMovingPerfect(mini)
+    if MovingTrack.firedThisRound then
+        return false, "ROUND_DONE"
+    end
+
+    local bar, moving = findMovingBar(mini)
+    if not bar or not moving then
+        return false, "NO_BAR_WAIT"
+    end
+
+    local now = os.clock()
+    local barTop = bar.AbsolutePosition.Y
+    local barH = math.max(bar.AbsoluteSize.Y, 1)
+    local movH = math.max(moving.AbsoluteSize.Y, 1)
+
+    local topRatio = math.clamp((moving.AbsolutePosition.Y - barTop) / barH, 0, 1)
+    local botRatio = math.clamp((moving.AbsolutePosition.Y + movH - barTop) / barH, 0, 1)
+    local relY = (topRatio + botRatio) * 0.5
+    MovingTrack.curRelY = relY
+
+    if MovingTrack.lastRelY and MovingTrack.lastT then
+        local dt = now - MovingTrack.lastT
+        if dt > 0.004 and dt < 0.25 then
+            local instVel = (relY - MovingTrack.lastRelY) / dt
+            MovingTrack.prevVel = MovingTrack.vel
+            MovingTrack.vel = MovingTrack.vel * 0.55 + instVel * 0.45
+        end
+    end
+    MovingTrack.lastRelY = relY
+    MovingTrack.lastT = now
+
+    local goal = Config.MovingGoalRatio
+    local speed = math.abs(MovingTrack.vel)
+    local lead = math.clamp(Config.MovingLeadSec * (0.7 + speed * 0.4), 0.015, 0.12)
+    local tol = math.clamp(Config.MovingTolerance * (0.85 + speed * 0.15), 0.025, 0.08)
+
+    local predRelY = math.clamp(relY + MovingTrack.vel * lead, 0, 1)
+    local diff = math.abs(predRelY - goal)
+
+    if diff <= tol then
+        MovingTrack.waitSince = 0
+        MovingTrack.firedThisRound = true
+        return true, string.format("PERF_LOCK(%.2f/%.2f)", relY, goal)
+    end
+
+    if not Config.StrictPerfect then
+        if MovingTrack.waitSince == 0 then
+            MovingTrack.waitSince = now
+        elseif (now - MovingTrack.waitSince) >= Config.StrictFallbackSec then
+            MovingTrack.waitSince = 0
+            MovingTrack.firedThisRound = true
+            return true, string.format("PERF_LATE(%.2f/%.2f)", relY, goal)
+        end
+    end
+
+    return false, string.format("WAIT_GOAL(%.2f/%.2f)", relY, goal)
+end
+
+local function installKickEventTracker()
+    if typeof(hookmetamethod) ~= "function" or typeof(getnamecallmethod) ~= "function" then
+        Runtime.HookStatus = "no_hook"
+        return
+    end
+    if _G.__ZedKickEventTracked then
+        Runtime.HookStatus = "active"
+        return
+    end
+    _G.__ZedKickEventTracked = true
+
+    local ok = pcall(function()
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+            if not Runtime.Cleaned then
+                local method = getnamecallmethod()
+                if (method == "FireServer" or method == "InvokeServer") and tostring(self) == "ref_KickEvent" then
+                    local args = { ... }
+                    local acc = (type(args[1]) == "number") and args[1] or nil
+                    local flag = (type(args[2]) == "boolean" and args[2])
+                        or (type(args[4]) == "boolean" and args[4])
+                    if type(flag) == "boolean" then
+                        if flag then Runtime.PerfTrue += 1 else Runtime.PerfFalse += 1 end
+                    end
+                    if acc then Runtime.LastAcc = acc end
+                end
+            end
+            return oldNamecall(self, ...)
+        end)
+    end)
+    Runtime.HookStatus = ok and "active" or "err"
+end
+
+local function applySkipAnimation(enabled)
+    pcall(function()
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local animator = hum and hum:FindFirstChildOfClass("Animator")
+        if not animator then return end
+        if enabled then
+            for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                Runtime.SavedAnimSpeeds[track] = track.Speed
+                track:AdjustSpeed(999)
+                track:Stop(0)
+            end
+        else
+            for track, spd in pairs(Runtime.SavedAnimSpeeds) do
+                pcall(function() track:AdjustSpeed(spd or 1) end)
+            end
+            table.clear(Runtime.SavedAnimSpeeds)
+        end
+    end)
+end
+
+local function findRemoteByKeywords(keywords)
+    local found = {}
+    for _, inst in ipairs(ReplicatedStorage:GetDescendants()) do
+        if inst:IsA("RemoteEvent") or inst:IsA("RemoteFunction") then
+            local lower = inst.Name:lower()
+            for _, kw in ipairs(keywords) do
+                if lower:find(kw, 1, true) then
+                    table.insert(found, inst)
+                    break
+                end
+            end
+        end
+    end
+    return found
+end
+
+local function fireRemotes(remotes, ...)
+    local args = { ... }
+    for _, r in ipairs(remotes) do
+        pcall(function()
+            if r:IsA("RemoteEvent") then
+                r:FireServer(unpack(args))
+            elseif r:IsA("RemoteFunction") then
+                r:InvokeServer(unpack(args))
+            end
+        end)
+    end
+end
+
+local KickStatusLabel
+
+local function refreshKickStatus()
+    if Runtime.Cleaned or not KickStatusLabel or not KickStatusLabel.Parent then return end
+    local deb = LocalPlayer:GetAttribute("KickDebounced") == true
+    KickStatusLabel.Text = string.format(
+        "HUD:%d M:%d TP:%d KO:%d | P:%d/%d acc:%.2f y:%.2f (%s)\n%s | deb=%s(%.1fs) | Last:%s",
+        Runtime.HudTaps, Runtime.MeterTaps, Runtime.Tps, Runtime.Deaths,
+        Runtime.PerfTrue, Runtime.PerfTrue + Runtime.PerfFalse, Runtime.LastAcc, MovingTrack.curRelY, Runtime.HookStatus,
+        Runtime.LastTag, tostring(deb), Runtime.DebSince > 0 and (os.clock() - Runtime.DebSince) or 0, Runtime.LastBtn
+    )
+end
+
+local function setAutoKick(enabled)
+    if Runtime.Cleaned then return end
+    Runtime.LoopId += 1
+    local myId = Runtime.LoopId
+    States.AutoKick = enabled
+    Runtime.DebSince = 0
+    resetMovingTrack()
+
+    if not enabled then
+        Runtime.LastTag = States.AutoPerfect and "PERF_STANDBY" or "STOPPED"
+        refreshKickStatus()
+        return
+    end
+
+    teleportToSafe(true)
+    Runtime.LastTag = "TP_ON"
+    refreshKickStatus()
+    task.wait(0.2)
+
+    task.spawn(function()
+        local noBtnTicks = 0
+        local wasMiniOpen = false
+        while not Runtime.Cleaned and States.AutoKick and Runtime.LoopId == myId and ParentGui.Parent do
+            if States.SkipAnimation then
+                applySkipAnimation(true)
+            end
+
+            local miniGui = findActiveKickMinigame()
+            local deb = LocalPlayer:GetAttribute("KickDebounced") == true
+
+            if miniGui then
+                if not wasMiniOpen then
+                    resetMovingTrack()
+                    wasMiniOpen = true
+                end
+                Runtime.DebSince = 0
+                noBtnTicks = 0
+
+                if States.AutoPerfect then
+                    local shouldTap, tag = shouldTapMovingPerfect(miniGui)
+                    Runtime.LastTag = tag
+                    if shouldTap and (os.clock() - Runtime.LastMeterTap) >= Config.MovingTapCooldown then
+                        local x, y = getMeterTarget(miniGui, false)
+                        sendTap(x, y)
+                        Runtime.LastMeterTap = os.clock()
+                        Runtime.MeterTaps += 1
+                        Runtime.LastBtn = "KickMinigame"
+                        refreshKickStatus()
+                    else
+                        refreshKickStatus()
+                        task.wait(Config.SmartPoll)
+                    end
+                else
+                    local x, y = getMeterTarget(miniGui, true)
+                    sendTap(x, y)
+                    Runtime.LastMeterTap = os.clock()
+                    Runtime.MeterTaps += 1
+                    Runtime.LastBtn = "KickMinigame"
+                    Runtime.LastTag = "RANDOM_TAP"
+                    refreshKickStatus()
+                    task.wait(math.max(States.KickDelay, math.random() * (Config.RandomMaxWait - Config.RandomMinWait) + Config.RandomMinWait))
+                end
+            else
+                wasMiniOpen = false
+                resetMovingTrack()
+                if not deb then
+                    Runtime.DebSince = 0
+                    local btn = findHudButton()
+                    if btn and triggerHudButton(btn) then
+                        noBtnTicks = 0
+                        Runtime.HudTaps += 1
+                        Runtime.LastBtn = btn.Name
+                        Runtime.LastTag = "HUD_TAP"
+                        refreshKickStatus()
+                    else
+                        noBtnTicks += 1
+                        if noBtnTicks >= 6 then
+                            teleportToSafe(false)
+                            noBtnTicks = 0
+                            Runtime.LastTag = "RECOVER_TP"
+                        else
+                            Runtime.LastTag = "NO_HUD_BTN"
+                        end
+                        refreshKickStatus()
+                    end
+                    task.wait(math.max(0.25, States.KickDelay))
+                else
+                    noBtnTicks = 0
+                    if Runtime.DebSince == 0 then Runtime.DebSince = os.clock() end
+                    local debAge = os.clock() - Runtime.DebSince
+                    Runtime.LastTag = debAge >= Config.DebAgeWarnSec and "SAFE_MOVE" or "LOCK_DEBOUNCE"
+                    refreshKickStatus()
+                    task.wait(0.35)
+                end
+            end
+        end
+    end)
+end
+
+local function hookCharacter(char)
+    local hum = char and char:WaitForChild("Humanoid", 5)
+    if not hum then return end
+    BindConn("HUM_DIED", hum.Died:Connect(function()
+        if Runtime.Cleaned then return end
+        Runtime.Deaths += 1
+        Runtime.DebSince = 0
+        resetMovingTrack()
+        Runtime.LastTag = "DIED_RESET"
+        refreshKickStatus()
+    end))
+end
+
+if LocalPlayer.Character then hookCharacter(LocalPlayer.Character) end
+BindConn("CHAR_ADDED", LocalPlayer.CharacterAdded:Connect(hookCharacter))
+
+-- Loop Brainrot (Fuse & Sell)
+task.spawn(function()
+    local fuseRemotes = findRemoteByKeywords({ "fusebrainrot", "brainrotfuse", "fuse" })
+    local sellRemotes = findRemoteByKeywords({ "sellbrainrot", "brainrotsell", "sellall", "sell" })
+    while not Runtime.Cleaned do
+        if States.FuseBrainrot and #fuseRemotes > 0 then
+            fireRemotes(fuseRemotes)
+        end
+        if States.SellBrainrot and #sellRemotes > 0 then
+            fireRemotes(sellRemotes)
+        end
+        task.wait(1.0)
+    end
+end)
 
 -- ============================================================
 -- ROOT SCREEN GUI
@@ -409,16 +929,16 @@ local PopupSearch = Create("TextBox", {
     BackgroundColor3 = Color3.fromRGB(45, 20, 66),
     BackgroundTransparency = 0.35,
     PlaceholderText = "Search...",
-    PlaceholderColor3 = Color3.fromRGB(216, 196, 232),
+    PlaceholderColor3 = Theme.TextMuted,
     Text = "",
-    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextColor3 = Theme.TextWhite,
     TextSize = 12,
     Font = Enum.Font.Gotham,
     ClearTextOnFocus = false,
     ZIndex = 51,
 }, PopupOverlay)
 Corner(PopupSearch, 6)
-Stroke(PopupSearch, Color3.fromRGB(168, 85, 247), 1, 0.5)
+Stroke(PopupSearch, Theme.Accent, 1, 0.5)
 
 local PopupScroll = Create("ScrollingFrame", {
     Size = UDim2.new(1, -14, 1, -52),
@@ -442,6 +962,22 @@ local function ClosePopup()
     ActivePopupBtn = nil
 end
 
+local function CleanupUI()
+    if Runtime.Cleaned then return end
+    Runtime.Cleaned = true
+    States.AutoKick = false
+    States.AutoEventKick = false
+    Runtime.LoopId += 1
+    applySkipAnimation(false)
+    for k, conn in pairs(Connections) do
+        pcall(function() conn:Disconnect() end)
+        Connections[k] = nil
+    end
+    if ScreenGui and ScreenGui.Parent then
+        pcall(function() ScreenGui:Destroy() end)
+    end
+end
+
 PopupBackdrop.MouseButton1Click:Connect(ClosePopup)
 
 MinBtn.MouseButton1Click:Connect(function()
@@ -455,9 +991,8 @@ MiniBtn.MouseButton1Click:Connect(function()
     MainFrame.Visible = true
 end)
 
-CloseBtn.MouseButton1Click:Connect(function()
-    ScreenGui:Destroy()
-end)
+CloseBtn.MouseButton1Click:Connect(CleanupUI)
+BindConn("SG_DESTROY", ScreenGui.Destroying:Connect(CleanupUI))
 
 -- Sistem Tab
 local Tabs = {}
@@ -647,6 +1182,7 @@ local function AddButton(parent, labelText, btnText, isPrimary, callback)
     Btn.MouseButton1Click:Connect(function()
         if callback then callback() end
     end)
+    return Btn
 end
 
 local function AddInput(parent, labelText, placeholder, defaultVal, callback)
@@ -736,10 +1272,10 @@ local function AddDropdown(parent, labelText, options, defaultText, callback, mu
             local isSel = selectedMap[opt] == true
             local ItemBtn = Create("TextButton", {
                 Size = UDim2.new(1, -4, 0, 28),
-                BackgroundColor3 = Color3.fromRGB(126, 34, 206),
+                BackgroundColor3 = Theme.BadgePurple,
                 BackgroundTransparency = isSel and 0.45 or 0.85,
                 Text = (isSel and "  [x] " or "  [ ] ") .. opt,
-                TextColor3 = Color3.fromRGB(255, 255, 255),
+                TextColor3 = Theme.TextWhite,
                 TextSize = 12,
                 Font = Enum.Font.Gotham,
                 TextXAlignment = Enum.TextXAlignment.Left,
@@ -792,6 +1328,7 @@ local ShopPage = CreateTab("Upgrades", 3)
 local TeleportPage = CreateTab("Teleport", 4)
 local SettingsPage = CreateTab("Settings", 5)
 local ConfigPage = CreateTab("Config", 6)
+local EventPage = CreateTab("Event", 7)
 
 -- 1. INFO
 local WelcomeCard = Create("Frame", {
@@ -817,7 +1354,7 @@ Create("TextLabel", {
     Size = UDim2.new(1, -24, 0, 18),
     Position = UDim2.fromOffset(14, 38),
     BackgroundTransparency = 1,
-    Text = "Kick A Lucky Block UI ready — connect remotes in Farm & Shop.",
+    Text = "Auto Kick & Auto Perfect (Goal 0.45 Locked) active in Auto Farm.",
     TextColor3 = Theme.TextMuted,
     TextSize = 11,
     Font = Enum.Font.Gotham,
@@ -873,7 +1410,17 @@ local PingLabel = AddStatusCard("PING TIME", "0 ms")
 -- 2. AUTO FARM
 local KickSec = CreateAccordion(FarmPage, "Lucky Block Kicker", true)
 AddToggle(KickSec, "Auto Kick Lucky Block", false, function(state)
-    States.AutoKick = state
+    setAutoKick(state)
+end)
+AddToggle(KickSec, "Auto Perfect (Goal 0.45)", false, function(state)
+    States.AutoPerfect = state
+    resetMovingTrack()
+    Runtime.LastTag = state and "PERF_ARMED" or "PERF_OFF"
+    refreshKickStatus()
+end)
+AddToggle(KickSec, "Skip Animation", false, function(state)
+    States.SkipAnimation = state
+    applySkipAnimation(state)
 end)
 AddInput(KickSec, "Kick Delay (Seconds)", "0.1", "0.1", function(val)
     States.KickDelay = tonumber(val) or 0.1
@@ -881,6 +1428,38 @@ end)
 AddDropdown(KickSec, "Target Block Filter", BlockList, "All Blocks", function(list)
     States.SelectedBlocks = list
 end, true)
+
+local modeBtn = AddButton(KickSec, "HUD Trigger Mode", "KickButton", false, nil)
+modeBtn.MouseButton1Click:Connect(function()
+    States.HudMode = (States.HudMode == "KICK") and "SLEIGH" or "KICK"
+    modeBtn.Text = (States.HudMode == "SLEIGH") and "SleighButton" or "KickButton"
+    Runtime.LastTag = "MODE_SWITCH"
+    refreshKickStatus()
+end)
+
+AddButton(KickSec, "Safe Teleport Anchor", "Lock Here", false, function()
+    if captureCurrentAsSafe() then
+        Runtime.LastTag = "LOCKED_HERE"
+    else
+        Runtime.LastTag = "NO_HRP"
+    end
+    refreshKickStatus()
+end)
+
+KickStatusLabel = Create("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 38),
+    BackgroundColor3 = Theme.BgInput,
+    BackgroundTransparency = 0.25,
+    TextColor3 = Theme.AccentGlow,
+    TextSize = 10,
+    Font = Enum.Font.Code,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Center,
+    Text = "HUD:0 M:0 TP:0 KO:0 | P:0/0 acc:-1.00 y:-1.00 (off)\nSTANDBY | deb=false(0.0s) | Last:none",
+}, KickSec)
+Corner(KickStatusLabel, 6)
+Stroke(KickStatusLabel, Theme.Border, 1, 0.35)
 
 local LootSec = CreateAccordion(FarmPage, "Auto Loot & Open", true)
 AddToggle(LootSec, "Auto Collect Dropped Loot", false, function(state)
@@ -891,6 +1470,14 @@ AddToggle(LootSec, "Auto Open Lucky Blocks", false, function(state)
 end)
 AddToggle(LootSec, "Auto Equip Best Gear / Pet", false, function(state)
     States.AutoEquipBest = state
+end)
+
+local BrainrotSec = CreateAccordion(FarmPage, "Fuse & Sell Brainrot", true)
+AddToggle(BrainrotSec, "Fuse Brainrot", false, function(state)
+    States.FuseBrainrot = state
+end)
+AddToggle(BrainrotSec, "Sell Brainrot", false, function(state)
+    States.SellBrainrot = state
 end)
 
 -- 3. UPGRADES & REBIRTH
@@ -915,8 +1502,9 @@ end)
 
 -- 4. TELEPORT
 local TpSec = CreateAccordion(TeleportPage, "Zone Teleports", true)
-AddButton(TpSec, "Spawn / Lobby Area", "Teleport", true, function()
-    -- Isi CFrame area Spawn
+AddButton(TpSec, "Safe Kick Spot (0.45)", "Teleport", true, function()
+    teleportToSafe(true)
+    refreshKickStatus()
 end)
 AddButton(TpSec, "Shop & Upgrade Zone", "Teleport", false, function()
     -- Isi CFrame area Shop
@@ -949,13 +1537,93 @@ local CfgSec = CreateAccordion(ConfigPage, "Configuration Profiles", true)
 AddButton(CfgSec, "Save Active Configuration", "Save", true)
 AddButton(CfgSec, "Reload Saved Configuration", "Reload", false)
 
+-- 7. EVENT
+local EventSec = CreateAccordion(EventPage, "Event Automation", true)
+local EventStatusLbl = Create("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 34),
+    BackgroundColor3 = Theme.BgInput,
+    BackgroundTransparency = 0.25,
+    TextColor3 = Theme.AccentGlow,
+    TextSize = 10,
+    Font = Enum.Font.Code,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "Event Remotes: scanning...\nStatus: IDLE",
+}, EventSec)
+Corner(EventStatusLbl, 6)
+Stroke(EventStatusLbl, Theme.Border, 1, 0.35)
+
+local eventRemotes = {}
+local function scanEventRemotes()
+    table.clear(eventRemotes)
+    for _, r in ipairs(findRemoteByKeywords({ "event", "sleigh", "surf", "holiday", "seasonal", "pass" })) do
+        table.insert(eventRemotes, r)
+    end
+    EventStatusLbl.Text = string.format(
+        "Event Remotes: %d found\nStatus: %s",
+        #eventRemotes,
+        (States.AutoEventJoin or States.AutoEventKick or States.AutoEventClaim) and "ACTIVE" or "IDLE"
+    )
+end
+
+AddToggle(EventSec, "Auto Join Event", false, function(state)
+    States.AutoEventJoin = state
+    scanEventRemotes()
+end)
+
+AddToggle(EventSec, "Auto Event Kick (Sleigh)", false, function(state)
+    States.AutoEventKick = state
+    if state then
+        States.HudMode = "SLEIGH"
+        modeBtn.Text = "SleighButton"
+        setAutoKick(true)
+    else
+        setAutoKick(false)
+    end
+    scanEventRemotes()
+end)
+
+AddToggle(EventSec, "Auto Claim Event Rewards", false, function(state)
+    States.AutoEventClaim = state
+    scanEventRemotes()
+end)
+
+AddButton(EventSec, "Refresh Event Remotes", "Scan", false, function()
+    scanEventRemotes()
+end)
+
+task.spawn(function()
+    scanEventRemotes()
+    while not Runtime.Cleaned do
+        if #eventRemotes > 0 and (States.AutoEventJoin or States.AutoEventClaim) then
+            for _, r in ipairs(eventRemotes) do
+                local n = r.Name:lower()
+                if States.AutoEventJoin and (n:find("join", 1, true) or n:find("enter", 1, true)) then
+                    pcall(function()
+                        if r:IsA("RemoteEvent") then r:FireServer() else r:InvokeServer() end
+                    end)
+                end
+                if States.AutoEventClaim and (n:find("claim", 1, true) or n:find("reward", 1, true) or n:find("pass", 1, true)) then
+                    pcall(function()
+                        if r:IsA("RemoteEvent") then r:FireServer() else r:InvokeServer() end
+                    end)
+                end
+            end
+        end
+        task.wait(2.0)
+    end
+end)
+
 SelectInfo()
+installKickEventTracker()
+refreshKickStatus()
 
 -- Animasi Rainbow Border + Live Stats (FPS, Uptime, Ping)
 local startTime = os.clock()
 local frameCount, lastTick, rot = 0, os.clock(), 0
 
-RunService.RenderStepped:Connect(function(dt)
+BindConn("RENDER_LOOP", RunService.RenderStepped:Connect(function(dt)
+    if Runtime.Cleaned or not ScreenGui or not ScreenGui.Parent then return end
     rot = (rot + dt * 75) % 360
     for _, grad in ipairs(RainbowGradients) do
         grad.Rotation = rot
@@ -977,4 +1645,4 @@ RunService.RenderStepped:Connect(function(dt)
         end)
         PingLabel.Text = tostring(ping) .. " ms"
     end
-end)
+end))
